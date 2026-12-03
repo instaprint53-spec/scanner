@@ -94,7 +94,7 @@ if (!(window.google && google.script && google.script.run)) {
 <div id="msg"></div>
 <div id="count"></div>
 <ul id="list"></ul>
-<div style="font-size:11px;color:#999;margin-top:14px">نسخة 5</div>
+<div style="font-size:11px;color:#999;margin-top:14px">نسخة 6</div>
 <button class="small" id="toggleBc" onclick="toggleBarcode()">عندك باركود؟ اقرا باركود بدل الرقم</button>
 
 <script>
@@ -152,37 +152,54 @@ function addToList(order, extra){
   document.getElementById('list').prepend(li);
 }
 
+/* التسجيل في الشيت بيحصل في الخلفية، فالكاميرا تفضل تقرا اللي بعده على طول */
+const queue = []; let sending = false;
 function send(code){
   code = String(code).trim();
   if (!code) return;
   if (mode==='pack' && !packer){ show('اختار اسم الموظف الأول', 'err'); beep(false); return; }
   const now = Date.now();
-  if (code === lastCode && now - lastTime < 4000) return;   // نفس الباركود لسه قدام الكاميرا
+  if (code === lastCode && now - lastTime < 4000) return;   // نفس الورقة لسه قدام الكاميرا
   lastCode = code; lastTime = now;
-  if (busy) return; busy = true;
-  show('جاري التسجيل... ' + code, '');
+  const li = document.createElement('li');
+  li.innerHTML = '<b></b><span></span>';
+  li.firstChild.textContent = code; li.lastChild.textContent = '⏳ بيتسجل...';
+  document.getElementById('list').prepend(li);
+  show('📥 ' + code + (mode==='pack' ? ' ← ' + packer : ''), 'ok'); beep(true);
+  queue.push({ code, mode, packer, li });
+  pump();
+}
+
+function pump(){
+  if (sending || !queue.length) return;
+  sending = true;
+  const job = queue.shift();
+  const t = new Date().toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'});
+  const done = () => { sending = false; pump(); };
   const run = google.script.run
     .withSuccessHandler(r=>{
-      busy = false;
       if (r.status === 'ok'){
-        if (mode==='prep'){
-          show('✅ ' + r.order + ' اتضاف في شيت التحضير', 'ok');
-          document.getElementById('count').textContent = 'عدد الاوردرات في الشيت: ' + r.total;
-          addToList(r.order);
-        } else {
-          show('✅ ' + r.order + ' اتسجل عند ' + r.packer, 'ok');
-          document.getElementById('count').textContent = 'اوردرات ' + r.packer + ': ' + r.total;
-          addToList(r.order, r.packer);
-        }
-        beep(true);
+        job.li.lastChild.textContent = '✅ ' + (job.mode==='pack' ? r.packer + ' · ' : '') + t;
+        document.getElementById('count').textContent = job.mode==='prep'
+          ? 'عدد الاوردرات في الشيت: ' + r.total : 'اوردرات ' + r.packer + ': ' + r.total;
       } else if (r.status === 'dup'){
-        show(mode==='prep' ? '⚠️ ' + r.order + ' موجود في الشيت قبل كده (صف ' + r.row + ')'
-                           : '⚠️ ' + r.order + ' متسجل قبل كده عند ' + r.packer, 'dup');
+        job.li.lastChild.textContent = job.mode==='prep' ? '⚠️ موجود قبل كده' : '⚠️ متسجل عند ' + r.packer;
+        job.li.style.background = '#fde2b8';
+        show(job.mode==='prep' ? '⚠️ ' + r.order + ' موجود في الشيت قبل كده (صف ' + r.row + ')'
+                               : '⚠️ ' + r.order + ' متسجل قبل كده عند ' + r.packer, 'dup');
         beep(false);
-      } else { show('❌ ' + r.message, 'err'); beep(false); }
+      } else {
+        job.li.lastChild.textContent = '❌ ' + r.message; job.li.style.background = '#fbd5d5';
+        show('❌ ' + r.order + ': ' + r.message, 'err'); beep(false);
+      }
+      done();
     })
-    .withFailureHandler(e=>{ busy = false; lastCode=''; show('❌ حصلت مشكلة: ' + e.message, 'err'); beep(false); });
-  if (mode==='prep') run.addPrepOrder(code); else run.addPackedOrder(code, packer);
+    .withFailureHandler(e=>{
+      job.li.lastChild.textContent = '❌ ماتسجلش'; job.li.style.background = '#fbd5d5';
+      show('❌ ' + job.code + ' ماتسجلش: ' + e.message, 'err'); beep(false); lastCode = '';
+      done();
+    });
+  if (job.mode==='prep') run.addPrepOrder(job.code); else run.addPackedOrder(job.code, job.packer);
 }
 
 const FORMATS = () => [
@@ -228,7 +245,7 @@ function getOcr(){
     workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
     corePath:   'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
     langPath:   'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
-  });
+  }).then(w => w.setParameters({ tessedit_pageseg_mode: '11' }).then(() => w));
   return ocrWorker;
 }
 
@@ -291,6 +308,7 @@ document.getElementById('ocrPhoto').addEventListener('change', async e=>{
       show('⏳ بقرا الرقم... (محاولة تانية)', '');
     }
     URL.revokeObjectURL(img.src);
+    await w.setParameters({ tessedit_pageseg_mode: '11' });
     if (nums.length === 1){ lastCode=''; send(nums[0]); }
     else if (nums.length > 1){ show('لقيت أكتر من رقم، دوس على رقم الاوردر:', 'dup'); showPicks(nums); }
     else { show('مقدرتش ألاقي رقم من ' + ORDER_DIGITS + ' أرقام. قرّب الكاميرا من الرقم ونوّر كويس وجرّب تاني، أو اكتبه تحت', 'err'); beep(false); }
@@ -323,7 +341,7 @@ async function toggleLive(){
   document.getElementById('liveBtn').textContent = '⏹ وقّف الكاميرا';
   document.getElementById('liveBtn').style.background = '#c5221f';
   try{ getOcr(); }catch(e){ show('❌ ' + e.message, 'err'); }
-  liveTimer = setInterval(liveTick, 400);
+  liveTimer = setInterval(liveTick, 150);
 }
 
 function stopLive(){
@@ -344,19 +362,28 @@ function grabFrame(){   // ياخد الجزء اللي جوه المربع ال
   return c;
 }
 
+let bestPass = 0;
+const LIVE_PASSES = [['gray', 1200, 0], ['dark', 1800, 110], ['dark', 1800, 80]];
 async function liveTick(){
-  if (liveBusy || busy || !stream) return;
+  if (liveBusy || !stream) return;
   if (mode==='pack' && !packer){ setLiveStatus('اختار اسم الموظف الأول'); return; }
   const frame = grabFrame(); if (!frame) return;
   liveBusy = true;
   try{
     const w = await getOcr();
-    let nums = [];
-    for (const [m, size, cut] of [['gray', 1400, 0], ['dark', 2600, 110], ['dark', 2600, 80]]){
-      await w.setParameters({ tessedit_pageseg_mode: '11' });
+    let nums = [], conf = 0;
+    // نبدأ بالطريقة اللي نجحت آخر مرة (ألبوم ولا ورد)
+    const order = [bestPass].concat([0,1,2].filter(i=>i!==bestPass));
+    for (const i of order){
+      const [m, size, cut] = LIVE_PASSES[i];
       const r = await w.recognize(prep(frame, size, m, cut));
       nums = findOrders(r.data.text);
-      if (nums.length) break;
+      if (nums.length){
+        bestPass = i;
+        const word = (r.data.words||[]).find(x => x.text.indexOf(nums[0]) !== -1);
+        conf = word ? word.confidence : 0;
+        break;
+      }
     }
     if (!stream) return;
     if (nums.length !== 1){ cand = ''; candHits = 0; setLiveStatus(nums.length ? 'في أكتر من رقم، قرّب على رقم الاوردر بس' : 'حط رقم الاوردر جوه المربع الأخضر'); return; }
@@ -364,9 +391,10 @@ async function liveTick(){
     if (n === liveSent && Date.now() - liveSentAt < 20000){ setLiveStatus('✅ ' + n + ' اتسجل، هات اللي بعده'); return; }
     if (n === cand) candHits++; else { cand = n; candHits = 1; }
     setLiveStatus('بقرا: ' + n + ' ...');
-    if (candHits >= 2){            // نفس الرقم اتقرا مرتين ورا بعض = متأكدين منه
+    if (candHits >= 2 || conf >= 85){   // واضح جدًا، أو اتقرا مرتين ورا بعض
       liveSent = n; liveSentAt = Date.now(); cand = ''; candHits = 0;
       lastCode = ''; send(n);
+      setLiveStatus('✅ ' + n + ' اتسجل، هات اللي بعده');
     }
   }catch(e){ ocrWorker = null; setLiveStatus('❌ ' + (e.message||e)); }
   finally{ liveBusy = false; }
